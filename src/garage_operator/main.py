@@ -1,6 +1,7 @@
 import kopf
 from pydantic import ValidationError
 
+from .garage_operator import UsightGarageOperator
 from .models import GarageBucketKeySpec, GarageClientKeySpec
 from .operator import GarageOperator
 
@@ -59,14 +60,14 @@ def delete_bucket(memo: kopf.Memo, namespace, name, spec, **kwargs):
 @kopf.on.create(_CRD_GROUP, _CRD_VERSION, _CRD_CLIENT_KEY_KIND_PLURAL)
 @kopf.on.update(_CRD_GROUP, _CRD_VERSION, _CRD_CLIENT_KEY_KIND_PLURAL)
 @kopf.on.resume(_CRD_GROUP, _CRD_VERSION, _CRD_CLIENT_KEY_KIND_PLURAL)
-def reconcile_client_key(memo: kopf.Memo, namespace, name, body, spec, **kwargs):
+def reconcile_client_key(memo: kopf.Memo, namespace, name, uid, body, spec, **kwargs):
     memo.operator.reconcile_client_key(
-        namespace=namespace, name=name, body=body, spec=parse_client_key(spec)
+        namespace=namespace, name=name, uid=uid, body=body, spec=parse_client_key(spec)
     )
 
 
 @kopf.on.delete(_CRD_GROUP, _CRD_VERSION, _CRD_CLIENT_KEY_KIND_PLURAL)
-def delete_client_key(memo: kopf.Memo, namespace, name, spec, **kwargs):
+def delete_client_key(memo: kopf.Memo, namespace, name, uid, spec, **kwargs):
     memo.operator.delete_client_key(
-        namespace=namespace, name=name, spec=parse_client_key(spec)
+        namespace=namespace, name=name, uid=uid, spec=parse_client_key(spec)
     )
