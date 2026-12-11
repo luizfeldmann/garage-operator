@@ -1,0 +1,17 @@
+[project]
+name = "garage-operator"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "kopf==1.45.2",
+  "kubernetes==37.0.1",
+  "pydantic==2.14.1",
+  "garage-admin-sdk-python @ git+https://git.deuxfleurs.fr/garage-sdk/garage-admin-sdk-python"
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
