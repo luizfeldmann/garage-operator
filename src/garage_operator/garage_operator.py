@@ -8,7 +8,18 @@ from kubernetes import client, config
 from kubernetes.client import V1ObjectMeta, V1Secret
 from kubernetes.client.exceptions import ApiException as K8sApiException
 
-from .models import GarageBucketKeySpec, GarageClientKeySpec, Permission
+from .constants import (
+    _CRD_GROUP,
+    _CRD_KIND_PLURAL_CLIENT_KEY,
+    _CRD_VERSION,
+)
+from .models import (
+    GarageBucketKeySpec,
+    GarageClientKeyBindingSpec,
+    GarageClientKeySpec,
+    GarageClientKeyStatus,
+    Permission,
+)
 
 
 class GarageOperator:
@@ -21,6 +32,7 @@ class GarageOperator:
         # Initialize core kubernetes API
         config.load_config()
         self.core = client.CoreV1Api()
+        self.custom = client.CustomObjectsApi()
 
         # Connect to the garage
         garage_admin_url = os.environ["GARAGE_ADMIN_URL"]
@@ -42,6 +54,13 @@ class GarageOperator:
         self.api_buckets = garage_admin_sdk.BucketApi(garage_client)
         self.api_perm = garage_admin_sdk.PermissionApi(garage_client)
 
+    # Utils
+    # -------------------------------------
+    def _temporary(self, msg: str, e: Exception, **extra) -> kopf.TemporaryError:
+        """Logs an error and returns a retryable kopf error to raise"""
+        self.logger.error(msg, extra={"error": str(e), **extra})
+        return kopf.TemporaryError(f"{msg}: {e}")
+
     # Bucket hooks
     # -------------------------------------
     def _get_garage_bucket_info(self, bucket_name: str):
@@ -53,13 +72,9 @@ class GarageOperator:
             if e.status == 404:
                 return None
             # Actual error
-            extra = {
-                "bucket_name": bucket_name,
-                "error": str(e),
-            }
-            msg = "failed to retrieve bucket information"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to retrieve bucket information", e, bucket_name=bucket_name
+            ) from e
 
     def _create_garage_bucket(self, bucket_name: str):
         """Creates a new bucket in Garage"""
@@ -68,13 +83,9 @@ class GarageOperator:
                 garage_admin_sdk.CreateBucketRequest(global_alias=bucket_name)
             )
         except garage_admin_sdk.ApiException as e:
-            extra = {
-                "bucket_name": bucket_name,
-                "error": str(e),
-            }
-            msg = "failed to create new bucket"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to create new bucket", e, bucket_name=bucket_name
+            ) from e
 
     def _delete_garage_bucket(self, bucket_name: str):
         """Deletes a bucket from Garage"""
@@ -88,19 +99,14 @@ class GarageOperator:
             if e.status == 404:
                 return
             # Actual error
-            extra = {
-                "bucket_name": bucket_name,
-                "error": str(e),
-            }
-            msg = "failed to delete bucket"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to delete bucket", e, bucket_name=bucket_name
+            ) from e
 
     def reconcile_bucket(
         self,
         namespace: str,
         name: str,
-        body: kopf.Body,
         spec: GarageBucketKeySpec,
     ):
         """Ensures the bucket exists"""
@@ -115,23 +121,27 @@ class GarageOperator:
             return
         self._delete_garage_bucket(bucket_name=spec.bucket)
 
-    # Client key hooks
+    # Garage key helpers
     # -------------------------------------
     def _get_garage_key_info(
         self, key_id: str | None = None, key_name: str | None = None
     ):
-        """Reads the key information from the Garage API"""
+        """
+        Reads the key information from the Garage API.
+        First reads by ID, and then fallback to name
+        """
         try:
             key_info = None
             # Preferred lookup by ID
-            try:
-                if key_id is not None:
+            if key_id is not None:
+                try:
                     key_info = self.api_keys.get_key_info(
                         id=key_id, show_secret_key=True
                     )
-            except garage_admin_sdk.ApiException as e:
-                if e.status != 404:
-                    raise
+                except garage_admin_sdk.ApiException as e:
+                    # Not found is not treated as error
+                    if e.status != 404:
+                        raise
 
             # Fallback lookup by name
             if key_info is None and key_name is not None:
@@ -145,13 +155,12 @@ class GarageOperator:
             if e.status == 404:
                 return None
             # Actual error
-            extra = {
-                "key_id": key_id,
-                "error": str(e),
-            }
-            msg = "failed to retrieve client key information"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to retrieve client key information",
+                e,
+                key_id=key_id,
+                key_name=key_name,
+            ) from e
 
     def _create_garage_key(self, key_alias: str):
         """Creates a new client key in garage"""
@@ -163,9 +172,9 @@ class GarageOperator:
                 )
             )
         except garage_admin_sdk.ApiException as e:
-            msg = "failed to create client key"
-            self.logger.error(msg, extra={"error": str(e), "key_alias": key_alias})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to create client key", e, key_alias=key_alias
+            ) from e
 
     def _delete_garage_key(self, key_id: str):
         """Deletes a client key stored in Garage"""
@@ -174,25 +183,20 @@ class GarageOperator:
         except garage_admin_sdk.ApiException as e:
             extra = {
                 "key_id": key_id,
-                "error": str(e),
             }
             if e.status == 404:
                 # Key already did not exist
                 # this is idempotent without error
                 self.logger.info("client key already absent", extra=extra)
-            else:
-                # Other errors are real
-                msg = "failed to delete client key"
-                self.logger.error(msg, extra={"error": str(e), **extra})
-                raise kopf.TemporaryError(f"{msg}: {e}") from e
+                return
+            # Other errors are real
+            raise self._temporary("failed to delete client key", e, **extra) from e
 
+    # Secret helpers
+    # -------------------------------------
     def _get_target_secret(self, secret_name: str, secret_namespace: str):
         """Reads the target secret"""
         # Read the secret manifest
-        extra = {
-            "secret_name": secret_name,
-            "secret_namespace": secret_namespace,
-        }
         try:
             return self.core.read_namespaced_secret(
                 name=secret_name,
@@ -203,15 +207,12 @@ class GarageOperator:
             if e.status == 404:
                 return None
             # Actual error
-            msg = "unable to access target secret"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
-
-    def _format_secret_data(
-        self, ref_id: str, client_id: str, ref_token: str, client_token: str
-    ):
-        """Formats the secret data dictionary"""
-        return {ref_id: client_id, ref_token: client_token}
+            raise self._temporary(
+                "unable to access target secret",
+                e,
+                secret_name=secret_name,
+                secret_namespace=secret_namespace,
+            ) from e
 
     def _extract_target_secret(self, secret: V1Secret, ref_id: str, ref_token: str):
         """Dereferences the client key id and token"""
@@ -233,8 +234,6 @@ class GarageOperator:
 
     def _delete_target_secret(self, secret_name: str, secret_namespace: str):
         """Deletes the secret from kubernetes"""
-        extra = {"secret_name": secret_name, "secret_namespace": secret_namespace}
-
         try:
             self.core.delete_namespaced_secret(
                 name=secret_name, namespace=secret_namespace
@@ -244,11 +243,207 @@ class GarageOperator:
             if e.status == 404:
                 return
             # Log actual error
-            msg = "failed to delete secret"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to delete secret", e, secret_name=secret_name
+            ) from e
+
+    def _is_owned(self, secret: V1Secret, uid: str) -> bool:
+        """Checks if the secret is owned by this resource"""
+        refs = secret.metadata.owner_references or []
+        return any(r.uid == uid and r.controller for r in refs)
+
+    # Client key hooks
+    # -------------------------------------
+    def reconcile_client_key(
+        self,
+        namespace: str,
+        name: str,
+        uid: str,
+        body: kopf.Body,
+        spec: GarageClientKeySpec,
+        status: GarageClientKeyStatus,
+        patch: kopf.Patch,
+    ):
+        """Ensures the client key exists and is valid"""
+        extra = {
+            "client_key_name": name,
+            "namespace": namespace,
+            "target_secret": spec.target_secret.name,
+        }
+
+        # Get the target secret
+        secret = self._get_target_secret(
+            secret_name=spec.target_secret.name,
+            secret_namespace=namespace,
+        )
+
+        # Validate secret ownership
+        if secret is not None and not self._is_owned(secret, uid):
+            msg = "secret is not owned by the operator"
+            self.logger.error(msg, extra=extra)
+            raise kopf.PermanentError(f"{msg}: {namespace}.{secret.metadata.name}")
+
+        # Extract secret data
+        secret_key_id = None
+        secret_key_token = None
+        if secret is not None:
+            secret_key_id, secret_key_token = self._extract_target_secret(
+                secret=secret,
+                ref_id=spec.target_secret.ref_key_id,
+                ref_token=spec.target_secret.ref_key_secret,
+            )
+
+        # Try to use the secret to find the client key
+        # Lookup order: ID stored in status, then ID in secret, then alias
+        key_alias = f"{namespace}.{name}"
+        key_info = self._get_garage_key_info(
+            key_id=status.access_key_id or secret_key_id, key_name=key_alias
+        )
+
+        # Create the key if missing
+        if key_info is None:
+            key_info = self._create_garage_key(key_alias=key_alias)
+            self.logger.info("created client key", extra=extra)
+
+        # Format the data required to be in the secret
+        string_data = {
+            spec.target_secret.ref_key_id: key_info.access_key_id,
+            spec.target_secret.ref_key_secret: key_info.secret_access_key,
+        }
+
+        # Must create token in Garage
+        if secret is None:
+            manifest = self.core.api_client.sanitize_for_serialization(
+                V1Secret(
+                    metadata=V1ObjectMeta(name=spec.target_secret.name),
+                    type="Opaque",
+                    string_data=string_data,
+                )
+            )
+            kopf.adopt(manifest, owner=body)
+            try:
+                secret = self.core.create_namespaced_secret(
+                    namespace=namespace, body=manifest
+                )
+                self.logger.info("created k8s secret", extra=extra)
+            except K8sApiException as e:
+                raise self._temporary("failed to create k8s secret", e, **extra) from e
+        # If secret exists, we can update it
+        elif (
+            secret_key_id != key_info.access_key_id
+            or secret_key_token != key_info.secret_access_key
+        ):
+            # Update existing secret in case ID or key changed
+            try:
+                secret = self.core.patch_namespaced_secret(
+                    name=spec.target_secret.name,
+                    namespace=namespace,
+                    body={"stringData": string_data},
+                )
+            except K8sApiException as e:
+                raise self._temporary("failed to patch k8s secret", e, **extra) from e
+
+        # Record the key ID so that bindings need not dereference the secret
+        patch.status.update(
+            GarageClientKeyStatus(access_key_id=key_info.access_key_id).model_dump(
+                by_alias=True
+            )
+        )
+
+    def delete_client_key(
+        self,
+        namespace: str,
+        name: str,
+        uid: str,
+        spec: GarageClientKeySpec,
+        status: GarageClientKeyStatus,
+    ):
+        """Drops a client key"""
+
+        # Find the reference secret
+        extra = {
+            "client_key_name": name,
+            "client_key_namespace": namespace,
+        }
+        secret = self._get_target_secret(
+            secret_name=spec.target_secret.name,
+            secret_namespace=namespace,
+        )
+
+        # Never touch (or trust) a secret that is not ours
+        if secret is not None and not self._is_owned(secret, uid):
+            self.logger.warning("secret is not owned by the operator", extra=extra)
+            secret = None  # Ignore it
+
+        # Get the key ID from the status or from the existing secret
+        key_id = status.access_key_id
+        if key_id is None and secret is not None:
+            key_id, _ = self._extract_target_secret(
+                secret=secret,
+                ref_id=spec.target_secret.ref_key_id,
+                ref_token=spec.target_secret.ref_key_secret,
+            )
+
+        # Falls back to the namespace.name alias if the ID is unknown or stale
+        key_name = f"{namespace}.{name}"
+        key_info = self._get_garage_key_info(key_id=key_id, key_name=key_name)
+
+        # Drop the key ID in Garage
+        if key_info is not None:
+            extra["key_id"] = key_info.access_key_id
+            self._delete_garage_key(key_id=key_info.access_key_id)
+            self.logger.info("client key removed", extra=extra)
+
+        # Secret deleted last, so the link to the key survives a failed attempt
+        if secret is not None:
+            self._delete_target_secret(
+                secret_name=spec.target_secret.name, secret_namespace=namespace
+            )
+            self.logger.info("secret deleted", extra=extra)
+
+    # Client key hooks
+    # -------------------------------------
+    def _get_client_key_status(self, namespace: str, key_name: str):
+        """Reads the client key resource status"""
+        try:
+            client_key_manifest = self.custom.get_namespaced_custom_object(
+                _CRD_GROUP,
+                _CRD_VERSION,
+                namespace,
+                _CRD_KIND_PLURAL_CLIENT_KEY,
+                key_name,
+            )
+        except K8sApiException as e:
+            # Simply not found
+            if e.status == 404:
+                return None
+            raise self._temporary(
+                "failed to read client key resource", e, client_key=key_name
+            ) from e
+
+        client_key_status = GarageClientKeyStatus.model_validate(
+            client_key_manifest.get("status") or {}
+        )
+        return client_key_status
+
+    def _current_permissions(self, bucket_info, key_id: str) -> set[Permission]:
+        """Permissions the key currently has on the bucket"""
+        entry = next(
+            (k for k in bucket_info.keys if k.access_key_id == key_id),
+            None,
+        )
+
+        if entry is None:
+            return set()
+
+        return {
+            p
+            for p in ("read", "write", "owner")
+            if getattr(entry.permissions, p, False)
+        }
 
     def _get_permissions_modifier(self, permissions: set[Permission]):
+        """Converts the array of permissions to the set boolean flags"""
         return garage_admin_sdk.ApiBucketKeyPerm(
             owner="owner" in permissions,
             read="read" in permissions,
@@ -285,201 +480,57 @@ class GarageOperator:
                 self.api_perm.allow_bucket_key(allow_request)
 
         except garage_admin_sdk.ApiException as e:
-            extra = {"bucketId": bucket_id}
-            msg = "failed to apply bucket permissions"
-            self.logger.error(msg, extra={"error": str(e), **extra})
-            raise kopf.TemporaryError(f"{msg}: {e}") from e
+            raise self._temporary(
+                "failed to apply bucket permissions", e, bucketId=bucket_id
+            ) from e
 
-    def _is_owned(self, secret: V1Secret, uid: str) -> bool:
-        """Checks if the secret is owned by this resource"""
-        refs = secret.metadata.owner_references or []
-        return any(r.uid == uid and r.controller for r in refs)
-
-    def reconcile_client_key(
+    def reconcile_binding(
         self,
         namespace: str,
         name: str,
-        uid: str,
-        body: kopf.Body,
-        spec: GarageClientKeySpec,
+        spec: GarageClientKeyBindingSpec,
     ):
-        """Ensures the client key exists and is valid"""
-        # Checks that the bucket exists
-        extra = {
-            "client_key_name": name,
-            "namespace": namespace,
-            "bucket": spec.bucket,
-            "target_secret": spec.target_secret.name,
-        }
+        """Ensures the key has exactly the requested permissions on the bucket"""
+        # Get the client key ID
+        client_key_status = self._get_client_key_status(namespace, spec.client_key)
+        if client_key_status is None or client_key_status.access_key_id is None:
+            raise kopf.TemporaryError(
+                f"client key {spec.client_key} not found or not ready yet"
+            )
 
-        bucket_info = self._get_garage_bucket_info(bucket_name=spec.bucket)
+        # Get the bucket info
+        bucket_info = self._get_garage_bucket_info(spec.bucket)
         if bucket_info is None:
-            msg = "bucket does not exist yet, will retry key creation later"
-            self.logger.error(msg, extra=extra)
-            raise kopf.TemporaryError(msg)
+            raise kopf.TemporaryError(f"bucket {spec.bucket} does not exist yet")
 
-        key_alias = f"{namespace}.{name}"
-
-        # Get the target secret
-        secret = self._get_target_secret(
-            secret_name=spec.target_secret.name,
-            secret_namespace=namespace,
-        )
-
-        # Validate secret ownership
-        if secret is not None and not self._is_owned(secret, uid):
-            msg = "secret is not owned by the operator"
-            self.logger.error(msg, extra=extra)
-            raise kopf.PermanentError(f"{msg}: {namespace}.{secret.metadata.name}")
-
-        # Extract secret data
-        extracted_key_id = None
-        extracted_key_token = None
-        if secret is not None:
-            extracted_key_id, extracted_key_token = self._extract_target_secret(
-                secret=secret,
-                ref_id=spec.target_secret.ref_key_id,
-                ref_token=spec.target_secret.ref_key_secret,
-            )
-
-        # Try to use the secret to find the client key
-        # If key_id is None, the name is used as fallback search
-        key_info = self._get_garage_key_info(
-            key_id=extracted_key_id, key_name=key_alias
-        )
-
-        # Create the key if missing
-        if key_info is None:
-            key_info = self._create_garage_key(key_alias=key_alias)
-            self.logger.info("created client key", extra=extra)
-
-        # Must create token in Garage
-        if secret is None:
-            string_data = self._format_secret_data(
-                ref_id=spec.target_secret.ref_key_id,
-                client_id=key_info.access_key_id,
-                ref_token=spec.target_secret.ref_key_secret,
-                client_token=key_info.secret_access_key,
-            )
-            secret_manifest = self.core.api_client.sanitize_for_serialization(
-                V1Secret(
-                    metadata=V1ObjectMeta(name=spec.target_secret.name),
-                    type="Opaque",
-                    string_data=string_data,
-                )
-            )
-            kopf.adopt(
-                secret_manifest,
-                owner=body,
-            )
-            try:
-                secret = self.core.create_namespaced_secret(
-                    namespace=namespace, body=secret_manifest
-                )
-                self.logger.info("created k8s secret", extra=extra)
-            except K8sApiException as e:
-                msg = "failed to create k8s secret"
-                self.logger.error(msg, extra={"error": str(e), **extra})
-                raise kopf.TemporaryError(f"{msg}: {e}") from e
-        # If secret exists, we can update it
-        elif (
-            extracted_key_id != key_info.access_key_id
-            or extracted_key_token != key_info.secret_access_key
-        ):
-            # Update existing secret in case ID or key changed
-            string_data = self._format_secret_data(
-                ref_id=spec.target_secret.ref_key_id,
-                client_id=key_info.access_key_id,
-                ref_token=spec.target_secret.ref_key_secret,
-                client_token=key_info.secret_access_key,
-            )
-            try:
-                secret = self.core.patch_namespaced_secret(
-                    name=spec.target_secret.name,
-                    namespace=namespace,
-                    body={"stringData": string_data},
-                )
-            except K8sApiException as e:
-                msg = "failed to patch k8s secret"
-                self.logger.error(msg, extra={"error": str(e), **extra})
-                raise kopf.TemporaryError(f"{msg}: {e}") from e
-
-        # At this point, the garage key and the k8s secret must match
-        assert key_info is not None
-        assert secret is not None
-
-        # Calculate current versus desired permissions
-        bucket_key_info = next(
-            (k for k in bucket_info.keys if k.access_key_id == key_info.access_key_id),
-            None,
-        )
-
-        current_permissions: set[Permission] = set()
-        if bucket_key_info is not None:
-            current_permissions = {
-                p
-                for p in ("read", "write", "owner")
-                if getattr(bucket_key_info.permissions, p, False)
-            }
-
-        # Apply permissions delta
+        # Patch permissions
         self._apply_permissions_delta(
             bucket_id=bucket_info.id,
-            access_key_id=key_info.access_key_id,
-            current=current_permissions,
+            access_key_id=client_key_status.access_key_id,
+            current=self._current_permissions(
+                bucket_info, client_key_status.access_key_id
+            ),
             desired=spec.permissions,
         )
 
-    def delete_client_key(
-        self, namespace: str, name: str, uid: str, spec: GarageClientKeySpec
+    def delete_binding(
+        self, namespace: str, name: str, spec: GarageClientKeyBindingSpec
     ):
-        """Drops a client key"""
+        """Revokes the permissions of the key on the bucket"""
+        client_key_status = self._get_client_key_status(namespace, spec.client_key)
+        if client_key_status is None or client_key_status.access_key_id is None:
+            return  # Client key is gone
 
-        # Find the reference secret
-        extra = {
-            "client_key_name": name,
-            "client_key_namespace": namespace,
-        }
-        secret = self._get_target_secret(
-            secret_name=spec.target_secret.name,
-            secret_namespace=namespace,
+        bucket_info = self._get_garage_bucket_info(spec.bucket)
+        if bucket_info is None:
+            return  # Bucket is gone
+
+        # Set permissions to empty set
+        self._apply_permissions_delta(
+            bucket_id=bucket_info.id,
+            access_key_id=client_key_status.access_key_id,
+            current=self._current_permissions(
+                bucket_info, client_key_status.access_key_id
+            ),
+            desired=set(),  # Revoke all
         )
-
-        if secret is not None and not self._is_owned(secret, uid):
-            msg = "secret is not owned by the operator"
-            self.logger.error(msg, extra=extra)
-            raise kopf.PermanentError(f"{msg}: {namespace}.{secret.metadata.name}")
-
-        # Get the key ID from the existing secret
-        key_id = None
-        if secret is not None:
-            key_id, _ = self._extract_target_secret(
-                secret=secret,
-                ref_id=spec.target_secret.ref_key_id,
-                ref_token=spec.target_secret.ref_key_secret,
-            )
-
-        # Get key ID by searching from the namespace/name alias
-        # Fallback for secret with missing key, or secret not found
-        if key_id is None:
-            key_info = self._get_garage_key_info(key_name=f"{namespace}.{name}")
-            if key_info is not None:
-                key_id = key_info.access_key_id
-
-        # Drop the key ID in Garage
-        if key_id is not None:
-            extra["key_id"] = key_id
-            self._delete_garage_key(key_id=key_id)
-            self.logger.info("client key removed successfully", extra=extra)
-
-        # Drop the managed secret in k8s
-        # Must be done last, to allow recovering the link to the client ID
-        if secret is None:
-            # Secret already did not exist
-            # Deleting is idempotent
-            self.logger.info("target secret already absent", extra=extra)
-        else:
-            self._delete_target_secret(
-                secret_name=spec.target_secret.name, secret_namespace=namespace
-            )
-            self.logger.info("secret deleted", extra=extra)

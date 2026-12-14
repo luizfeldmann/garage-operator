@@ -19,14 +19,30 @@ Permission = Literal["read", "write", "owner"]
 """Type of permissions granted to a client key"""
 
 
+class GarageClientKeyBindingSpec(BaseModel):
+    """Spec of an association between client key and bucket permissions"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    bucket: str
+    client_key: str = Field(alias="clientKey")
+    permissions: set[Permission] = Field(min_length=1)
+
+
+class GarageClientKeyStatus(BaseModel):
+    """Spec of the status/state of the client key"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    access_key_id: str | None = Field(default=None, alias="accessKeyId")
+
+
 class GarageClientKeySpec(BaseModel):
     """Spec of a Garage Client Key CRD"""
 
     model_config = ConfigDict(populate_by_name=True)
 
-    bucket: str
     target_secret: TargetSecret = Field(alias="targetSecret")
-    permissions: set[Permission] = Field(min_length=1)
 
 
 DeletionPolicy = Literal["Retain", "Delete"]
