@@ -59,6 +59,25 @@ jobs:
         if: failure()
         run: git diff
 
+  # Tests
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://git.deuxfleurs.fr/garage-sdk/garage-admin-sdk-python.git"
+          python -m pip install -e . pytest
+
+      - name: pytest
+        run: python -m pytest
+
   # Docker container build
   build-image:
     runs-on: ubuntu-latest
