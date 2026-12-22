@@ -1,0 +1,1 @@
+"""Garage Operator module init."""

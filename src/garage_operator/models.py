@@ -1,4 +1,4 @@
-"""Models for the Garage CRDs"""
+"""Models for the Garage CRDs."""
 
 from typing import Literal
 
@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class TargetSecret(BaseModel):
-    """Reference secret to create"""
+    """Reference secret to create."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -20,7 +20,7 @@ Permission = Literal["read", "write", "owner"]
 
 
 class GarageClientKeyBindingSpec(BaseModel):
-    """Spec of an association between client key and bucket permissions"""
+    """Spec of an association between client key and bucket permissions."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -30,7 +30,7 @@ class GarageClientKeyBindingSpec(BaseModel):
 
 
 class GarageClientKeyStatus(BaseModel):
-    """Spec of the status/state of the client key"""
+    """Spec of the status/state of the client key."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -38,7 +38,7 @@ class GarageClientKeyStatus(BaseModel):
 
 
 class GarageClientKeySpec(BaseModel):
-    """Spec of a Garage Client Key CRD"""
+    """Spec of a Garage Client Key CRD."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -50,7 +50,7 @@ DeletionPolicy = Literal["Retain", "Delete"]
 
 
 class GarageBucketKeySpec(BaseModel):
-    """Spec of a Garage Bucket CRD"""
+    """Spec of a Garage Bucket CRD."""
 
     model_config = ConfigDict(populate_by_name=True)
 

@@ -1,3 +1,5 @@
+"""App entry-point."""
+
 import kopf
 from pydantic import BaseModel, ValidationError
 
@@ -18,7 +20,7 @@ from .models import (
 
 
 def parse[T: BaseModel](model: type[T], spec) -> T:
-    """Parses a CRD spec from kopf into its model"""
+    """Parse a CRD spec from kopf into its model."""
     try:
         return model.model_validate(dict(spec))
     except ValidationError as e:
@@ -29,7 +31,7 @@ def parse[T: BaseModel](model: type[T], spec) -> T:
 # -------------------------------------
 @kopf.on.startup()
 def startup(memo: kopf.Memo, settings: kopf.OperatorSettings, **kwargs):
-    """Service startup"""
+    """Service startup."""
     # We handle deletion
     settings.persistence.finalizer = "influxdb-operator.automation.internal/finalizer"
 
@@ -43,6 +45,7 @@ def startup(memo: kopf.Memo, settings: kopf.OperatorSettings, **kwargs):
 @kopf.on.update(_CRD_GROUP, _CRD_VERSION, _CRD_KIND_PLURAL_BUCKET)
 @kopf.on.resume(_CRD_GROUP, _CRD_VERSION, _CRD_KIND_PLURAL_BUCKET)
 def reconcile_bucket(memo: kopf.Memo, namespace, name, body, spec, **kwargs):
+    """Reconcile and S3 bucket."""
     memo.operator.reconcile_bucket(
         namespace=namespace, name=name, spec=parse(GarageBucketKeySpec, spec)
     )
@@ -50,6 +53,7 @@ def reconcile_bucket(memo: kopf.Memo, namespace, name, body, spec, **kwargs):
 
 @kopf.on.delete(_CRD_GROUP, _CRD_VERSION, _CRD_KIND_PLURAL_BUCKET)
 def delete_bucket(memo: kopf.Memo, namespace, name, spec, **kwargs):
+    """Delete an S3 bucket."""
     memo.operator.delete_bucket(
         namespace=namespace, name=name, spec=parse(GarageBucketKeySpec, spec)
     )
@@ -63,6 +67,7 @@ def delete_bucket(memo: kopf.Memo, namespace, name, spec, **kwargs):
 def reconcile_client_key(
     memo: kopf.Memo, namespace, name, uid, body, spec, status, patch, **kwargs
 ):
+    """Reconcile a client-key."""
     memo.operator.reconcile_client_key(
         namespace=namespace,
         name=name,
@@ -76,6 +81,7 @@ def reconcile_client_key(
 
 @kopf.on.delete(_CRD_GROUP, _CRD_VERSION, _CRD_KIND_PLURAL_CLIENT_KEY)
 def delete_client_key(memo: kopf.Memo, namespace, name, uid, spec, status, **kwargs):
+    """Delete a client-key."""
     memo.operator.delete_client_key(
         namespace=namespace,
         name=name,
@@ -100,6 +106,7 @@ def delete_client_key(memo: kopf.Memo, namespace, name, uid, spec, status, **kwa
     initial_delay=300,
 )
 def reconcile_binding(memo: kopf.Memo, namespace, name, spec, **kwargs):
+    """Reconcile a client-key to permission binding."""
     memo.operator.reconcile_binding(
         namespace=namespace,
         name=name,
@@ -109,6 +116,7 @@ def reconcile_binding(memo: kopf.Memo, namespace, name, spec, **kwargs):
 
 @kopf.on.delete(_CRD_GROUP, _CRD_VERSION, _CRD_KIND_PLURAL_KEY_BINDING)
 def delete_binding(memo: kopf.Memo, namespace, name, spec, **kwargs):
+    """Delete a client-key to permission binding."""
     memo.operator.delete_binding(
         namespace=namespace,
         name=name,

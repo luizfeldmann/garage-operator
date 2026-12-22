@@ -1,3 +1,5 @@
+"""Implementation of Garage Operator class."""
+
 import base64
 import logging
 import os
@@ -23,9 +25,10 @@ from .models import (
 
 
 class GarageOperator:
-    """Operator for Garage"""
+    """Operator for Garage."""
 
     def __init__(self):
+        """Construct the operator instance."""
         # Initialize logger
         self.logger = logging.getLogger(__name__)
 
@@ -57,14 +60,14 @@ class GarageOperator:
     # Utils
     # -------------------------------------
     def _temporary(self, msg: str, e: Exception, **extra) -> kopf.TemporaryError:
-        """Logs an error and returns a retryable kopf error to raise"""
+        """Log an error and returns a retryable kopf error to raise."""
         self.logger.error(msg, extra={"error": str(e), **extra})
         return kopf.TemporaryError(f"{msg}: {e}")
 
     # Bucket hooks
     # -------------------------------------
     def _get_garage_bucket_info(self, bucket_name: str):
-        """Reads the bucket information from the Garage API"""
+        """Read the bucket information from the Garage API."""
         try:
             return self.api_buckets.get_bucket_info(global_alias=bucket_name)
         except garage_admin_sdk.ApiException as e:
@@ -77,18 +80,16 @@ class GarageOperator:
             ) from e
 
     def _create_garage_bucket(self, bucket_name: str):
-        """Creates a new bucket in Garage"""
+        """Create a new bucket in Garage."""
         try:
             return self.api_buckets.create_bucket(
                 garage_admin_sdk.CreateBucketRequest(global_alias=bucket_name)
             )
         except garage_admin_sdk.ApiException as e:
-            raise self._temporary(
-                "failed to create new bucket", e, bucket_name=bucket_name
-            ) from e
+            raise self._temporary("failed to create new bucket", e, bucket_name=bucket_name) from e
 
     def _delete_garage_bucket(self, bucket_name: str):
-        """Deletes a bucket from Garage"""
+        """Delete a bucket from Garage."""
         try:
             bucket_info = self._get_garage_bucket_info(bucket_name)
             if bucket_info is None:
@@ -99,9 +100,7 @@ class GarageOperator:
             if e.status == 404:
                 return
             # Actual error
-            raise self._temporary(
-                "failed to delete bucket", e, bucket_name=bucket_name
-            ) from e
+            raise self._temporary("failed to delete bucket", e, bucket_name=bucket_name) from e
 
     def reconcile_bucket(
         self,
@@ -109,13 +108,13 @@ class GarageOperator:
         name: str,
         spec: GarageBucketKeySpec,
     ):
-        """Ensures the bucket exists"""
+        """Ensure the bucket exists."""
         bucket_info = self._get_garage_bucket_info(bucket_name=spec.bucket)
         if bucket_info is None:
             self._create_garage_bucket(bucket_name=spec.bucket)
 
     def delete_bucket(self, namespace: str, name: str, spec: GarageBucketKeySpec):
-        """Drops a bucket"""
+        """Drop a bucket."""
         # Never delete "Retain" buckets
         if spec.deletion_policy != "Delete":
             return
@@ -123,21 +122,17 @@ class GarageOperator:
 
     # Garage key helpers
     # -------------------------------------
-    def _get_garage_key_info(
-        self, key_id: str | None = None, key_name: str | None = None
-    ):
-        """
-        Reads the key information from the Garage API.
-        First reads by ID, and then fallback to name
+    def _get_garage_key_info(self, key_id: str | None = None, key_name: str | None = None):
+        """Read the key information from the Garage API.
+
+        First reads by ID, and then fallback to name.
         """
         try:
             key_info = None
             # Preferred lookup by ID
             if key_id is not None:
                 try:
-                    key_info = self.api_keys.get_key_info(
-                        id=key_id, show_secret_key=True
-                    )
+                    key_info = self.api_keys.get_key_info(id=key_id, show_secret_key=True)
                 except garage_admin_sdk.ApiException as e:
                     # Not found is not treated as error
                     if e.status != 404:
@@ -145,9 +140,7 @@ class GarageOperator:
 
             # Fallback lookup by name
             if key_info is None and key_name is not None:
-                key_info = self.api_keys.get_key_info(
-                    search=key_name, show_secret_key=True
-                )
+                key_info = self.api_keys.get_key_info(search=key_name, show_secret_key=True)
 
             return key_info
         except garage_admin_sdk.ApiException as e:
@@ -163,7 +156,7 @@ class GarageOperator:
             ) from e
 
     def _create_garage_key(self, key_alias: str):
-        """Creates a new client key in garage"""
+        """Create a new client key in garage."""
         try:
             return self.api_keys.create_key(
                 garage_admin_sdk.UpdateKeyRequestBody(
@@ -172,12 +165,10 @@ class GarageOperator:
                 )
             )
         except garage_admin_sdk.ApiException as e:
-            raise self._temporary(
-                "failed to create client key", e, key_alias=key_alias
-            ) from e
+            raise self._temporary("failed to create client key", e, key_alias=key_alias) from e
 
     def _delete_garage_key(self, key_id: str):
-        """Deletes a client key stored in Garage"""
+        """Delete a client key stored in Garage."""
         try:
             self.api_keys.delete_key(id=key_id)
         except garage_admin_sdk.ApiException as e:
@@ -195,7 +186,7 @@ class GarageOperator:
     # Secret helpers
     # -------------------------------------
     def _get_target_secret(self, secret_name: str, secret_namespace: str):
-        """Reads the target secret"""
+        """Read the target secret."""
         # Read the secret manifest
         try:
             return self.core.read_namespaced_secret(
@@ -215,7 +206,7 @@ class GarageOperator:
             ) from e
 
     def _extract_target_secret(self, secret: V1Secret, ref_id: str, ref_token: str):
-        """Dereferences the client key id and token"""
+        """Dereference the client key id and token."""
         # Extract contents
         key_id = None
         key_token = None
@@ -233,22 +224,18 @@ class GarageOperator:
         return key_id, key_token
 
     def _delete_target_secret(self, secret_name: str, secret_namespace: str):
-        """Deletes the secret from kubernetes"""
+        """Delete the secret from kubernetes."""
         try:
-            self.core.delete_namespaced_secret(
-                name=secret_name, namespace=secret_namespace
-            )
+            self.core.delete_namespaced_secret(name=secret_name, namespace=secret_namespace)
         except K8sApiException as e:
             # Idempotent deletion
             if e.status == 404:
                 return
             # Log actual error
-            raise self._temporary(
-                "failed to delete secret", e, secret_name=secret_name
-            ) from e
+            raise self._temporary("failed to delete secret", e, secret_name=secret_name) from e
 
     def _is_owned(self, secret: V1Secret, uid: str) -> bool:
-        """Checks if the secret is owned by this resource"""
+        """Check if the secret is owned by this resource."""
         refs = secret.metadata.owner_references or []
         return any(r.uid == uid and r.controller for r in refs)
 
@@ -264,7 +251,7 @@ class GarageOperator:
         status: GarageClientKeyStatus,
         patch: kopf.Patch,
     ):
-        """Ensures the client key exists and is valid"""
+        """Ensure the client key exists and is valid."""
         extra = {
             "client_key_name": name,
             "namespace": namespace,
@@ -322,9 +309,7 @@ class GarageOperator:
             )
             kopf.adopt(manifest, owner=body)
             try:
-                secret = self.core.create_namespaced_secret(
-                    namespace=namespace, body=manifest
-                )
+                secret = self.core.create_namespaced_secret(namespace=namespace, body=manifest)
                 self.logger.info("created k8s secret", extra=extra)
             except K8sApiException as e:
                 raise self._temporary("failed to create k8s secret", e, **extra) from e
@@ -345,9 +330,7 @@ class GarageOperator:
 
         # Record the key ID so that bindings need not dereference the secret
         patch.status.update(
-            GarageClientKeyStatus(access_key_id=key_info.access_key_id).model_dump(
-                by_alias=True
-            )
+            GarageClientKeyStatus(access_key_id=key_info.access_key_id).model_dump(by_alias=True)
         )
 
     def delete_client_key(
@@ -358,8 +341,7 @@ class GarageOperator:
         spec: GarageClientKeySpec,
         status: GarageClientKeyStatus,
     ):
-        """Drops a client key"""
-
+        """Drop a client key."""
         # Find the reference secret
         extra = {
             "client_key_name": name,
@@ -404,7 +386,7 @@ class GarageOperator:
     # Client key hooks
     # -------------------------------------
     def _get_client_key_status(self, namespace: str, key_name: str):
-        """Reads the client key resource status"""
+        """Read the client key resource status."""
         try:
             client_key_manifest = self.custom.get_namespaced_custom_object(
                 _CRD_GROUP,
@@ -427,7 +409,7 @@ class GarageOperator:
         return client_key_status
 
     def _current_permissions(self, bucket_info, key_id: str) -> set[Permission]:
-        """Permissions the key currently has on the bucket"""
+        """Permissions the key currently has on the bucket."""
         entry = next(
             (k for k in bucket_info.keys if k.access_key_id == key_id),
             None,
@@ -436,14 +418,10 @@ class GarageOperator:
         if entry is None:
             return set()
 
-        return {
-            p
-            for p in ("read", "write", "owner")
-            if getattr(entry.permissions, p, False)
-        }
+        return {p for p in ("read", "write", "owner") if getattr(entry.permissions, p, False)}
 
     def _get_permissions_modifier(self, permissions: set[Permission]):
-        """Converts the array of permissions to the set boolean flags"""
+        """Convert the array of permissions to the set boolean flags."""
         return garage_admin_sdk.ApiBucketKeyPerm(
             owner="owner" in permissions,
             read="read" in permissions,
@@ -457,7 +435,7 @@ class GarageOperator:
         current: set[Permission],
         desired: set[Permission],
     ):
-        """Applies the delta permissions so current becomes desired"""
+        """Apply the delta permissions so current becomes desired."""
         delta_allow = desired - current
         delta_deny = current - desired
 
@@ -490,13 +468,11 @@ class GarageOperator:
         name: str,
         spec: GarageClientKeyBindingSpec,
     ):
-        """Ensures the key has exactly the requested permissions on the bucket"""
+        """Ensure the key has exactly the requested permissions on the bucket."""
         # Get the client key ID
         client_key_status = self._get_client_key_status(namespace, spec.client_key)
         if client_key_status is None or client_key_status.access_key_id is None:
-            raise kopf.TemporaryError(
-                f"client key {spec.client_key} not found or not ready yet"
-            )
+            raise kopf.TemporaryError(f"client key {spec.client_key} not found or not ready yet")
 
         # Get the bucket info
         bucket_info = self._get_garage_bucket_info(spec.bucket)
@@ -507,16 +483,12 @@ class GarageOperator:
         self._apply_permissions_delta(
             bucket_id=bucket_info.id,
             access_key_id=client_key_status.access_key_id,
-            current=self._current_permissions(
-                bucket_info, client_key_status.access_key_id
-            ),
+            current=self._current_permissions(bucket_info, client_key_status.access_key_id),
             desired=spec.permissions,
         )
 
-    def delete_binding(
-        self, namespace: str, name: str, spec: GarageClientKeyBindingSpec
-    ):
-        """Revokes the permissions of the key on the bucket"""
+    def delete_binding(self, namespace: str, name: str, spec: GarageClientKeyBindingSpec):
+        """Revokes the permissions of the key on the bucket."""
         client_key_status = self._get_client_key_status(namespace, spec.client_key)
         if client_key_status is None or client_key_status.access_key_id is None:
             return  # Client key is gone
@@ -529,8 +501,6 @@ class GarageOperator:
         self._apply_permissions_delta(
             bucket_id=bucket_info.id,
             access_key_id=client_key_status.access_key_id,
-            current=self._current_permissions(
-                bucket_info, client_key_status.access_key_id
-            ),
+            current=self._current_permissions(bucket_info, client_key_status.access_key_id),
             desired=set(),  # Revoke all
         )

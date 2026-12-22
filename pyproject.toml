@@ -22,7 +22,7 @@ lint = ["ruff"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py312"
 src = ["bindings/python"]
 
 [tool.ruff.lint]
