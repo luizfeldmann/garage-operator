@@ -1,0 +1,17 @@
+# IDE
+.vs
+.vscode
+
+# Build output
+dist
+out
+build
+
+# Python
+venv
+.venv
+wheels
+**/__pycache__
+.pytest_cache
+.ruff_cache
+**/*.egg-info
