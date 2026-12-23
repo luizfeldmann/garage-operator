@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: garage-operator
+  labels:
+    app: garage-operator
+
+spec:
+  replicas: 1
+
+  strategy:
+    # Never run two handlers against the same resources
+    type: Recreate
+
+  selector:
+    matchLabels:
+      app: garage-operator
+
+  template:
+    metadata:
+      labels:
+        app: garage-operator
+
+    spec:
+      serviceAccountName: garage-operator
+
+      containers:
+        - name: garage-operator
+          # Exact version will be set by Kustomize
+          image: garage-operator
+
+          args:
+            - --standalone
+            - --all-namespaces
+            - --liveness=http://0.0.0.0:8080/healthz
+            - --log-format=json
+
+          envFrom:
+            - secretRef:
+                # GARAGE_ADMIN_URL, GARAGE_ADMIN_TOKEN
+                name: garage-operator-credentials
+
+          ports:
+            - name: health
+              containerPort: 8080
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 30
+            initialDelaySeconds: 30
+
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              cpu: 50m
+              memory: 256Mi
