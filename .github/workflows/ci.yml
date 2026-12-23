@@ -109,6 +109,7 @@ jobs:
       - uses: helm/kind-action@v1.12.0
         with:
           cluster_name: garage-e2e
+          config: tests/k8s/kind-config.yml
           wait: 120s
 
       - uses: azure/setup-helm@v4
