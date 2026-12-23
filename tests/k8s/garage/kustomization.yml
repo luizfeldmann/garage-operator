@@ -11,6 +11,5 @@ resources:
 
 configMapGenerator:
   - name: garage-config
-    namespace: artifact-keeper
     files:
       - garage.toml
