@@ -34,203 +34,41 @@ permissions:
 jobs:
   # Linter
   lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
+    uses: ./.github/workflows/linter.yml
+    permissions:
+      contents: read
 
-      # Install checks depends
-      - name: pip install
-        run: pip install --upgrade pip && pip install "ruff"
-
-      # Ruff checks
-      - name: ruff (check)
-        id: ruff-check
-        run: |
-          ruff check .
-          ruff format --check .
-
-      # Apply fixes for preview
-      - name: ruff (fix)
-        if: failure() && steps.ruff-check.outcome == 'failure'
-        run: |
-          ruff check . --fix
-          ruff format .
-
-      # If linter failed, show the diffs (preview of fixes)
-      - name: Preview fixes
-        if: failure()
-        run: git diff
-
-  # Tests
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install "git+https://git.deuxfleurs.fr/garage-sdk/garage-admin-sdk-python.git"
-          python -m pip install -e . pytest
-
-      - name: pytest
-        run: python -m pytest
+  # Unit tests
+  unit-tests:
+    uses: ./.github/workflows/unit-tests.yml
+    permissions:
+      contents: read
 
   # End-to-end tests
-  e2e-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+  e2e-tests:
+    uses: ./.github/workflows/e2e-tests.yml
+    permissions:
+      contents: read
     # Only try e2e if unit tests and lint have passed
     needs:
       - lint
-      - test
-
-    env:
-      IMAGE_TAG: ${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
-      IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install E2E test dependencies
-        run: python -m pip install -r tests/e2e/requirements.txt
-
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/build-push-action@v7
-        with:
-          load: true
-          tags: ${{ env.IMAGE_REPOSITORY }}:${{ env.IMAGE_TAG }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - uses: helm/kind-action@v1.12.0
-        with:
-          cluster_name: garage-e2e
-          config: tests/k8s/kind-config.yml
-          wait: 120s
-
-      - uses: azure/setup-helm@v4
-
-      - uses: imranismail/setup-kustomize@v2
-
-      - name: Verify tools
-        run: |
-          helm version
-          kustomize version
-          kubectl version --client
-
-      - name: Load operator image
-        run: |
-          kind load docker-image "$IMAGE_REPOSITORY:$IMAGE_TAG" --name garage-e2e
-
-      - name: Install External Secrets Operator
-        run: |
-          kustomize build --enable-helm tests/k8s/external-secrets \
-            | kubectl apply --server-side -f -
-          kubectl wait --for=condition=Established --timeout=60s \
-            crd/externalsecrets.external-secrets.io \
-            crd/passwords.generators.external-secrets.io
-
-      - name: ESO rollout
-        id: eso-rollout
-        run: |
-          kubectl rollout status deployment/external-secrets-cert-controller \
-            --namespace default --timeout=60s
-          kubectl rollout status deployment/external-secrets \
-            --namespace default --timeout=60s
-          kubectl rollout status deployment/external-secrets-webhook \
-            --namespace default --timeout=60s
-
-      - name: ESO Logs
-        if: ${{ failure() && steps.eso-rollout.outcome == 'failure' }}
-        run: |
-          kubectl get pods -n default -o wide || true
-          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
-          kubectl logs deployment/external-secrets-cert-controller \
-            --namespace default --all-containers --tail=200 || true
-          kubectl logs deployment/external-secrets \
-            --namespace default --all-containers --tail=200 || true
-          kubectl logs deployment/external-secrets-webhook \
-            --namespace default --all-containers --tail=200 || true
-
-      - name: Apply test kustomization
-        run: |
-          cd tests/k8s
-          kustomize edit set image \
-            "garage-operator=${IMAGE_REPOSITORY}:${IMAGE_TAG}"
-          kustomize build --enable-helm . | kubectl apply --server-side -f -
-
-      - name: Garage rollout
-        id: garage-rollout
-        run: |
-          kubectl rollout status statefulset/garage --timeout=60s
-
-      - name: Garage logs
-        if: ${{ failure() && steps.garage-rollout.outcome == 'failure' }}
-        run: |
-          kubectl get pods -n default -o wide || true
-          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
-          kubectl logs statefulset/garage \
-            --namespace default --all-containers --tail=200 || true
-
-      - name: Operator rollout
-        id: operator-rollout
-        run: |
-          kubectl rollout status deployment/garage-operator --timeout=60s
-
-      - name: Operator logs
-        if: ${{ failure() && steps.operator-rollout.outcome == 'failure' }}
-        run: |
-          kubectl get pods -n default -o wide || true
-          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
-          kubectl logs deployment/garage-operator \
-            --namespace default --all-containers --tail=200 || true
-
-      - name: Run E2E tests
-        run: python -m pytest tests/e2e/e2e.py
+      - unit-tests
 
   # Build and publish the release image only after all checks succeed
   build-publish-image:
     # Only publish for tags or when dispatched
     if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.push) }}
 
-    runs-on: ubuntu-latest
+    # Requies all checks to pass
     needs:
       - lint
-      - test
-      - e2e-test
+      - unit-tests
+      - e2e-tests
 
     permissions:
       contents: read
       packages: write
 
-    env:
-      IMAGE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'latest' }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/build-push-action@v7
-        with:
-          push: true
-          tags: ghcr.io/${{ github.repository }}:${{ env.IMAGE_TAG }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+    uses: ./.github/workflows/build-publish-image.yml
+    with:
+      tag: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'latest' }}
