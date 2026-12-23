@@ -97,6 +97,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install E2E test dependencies
+        run: python -m pip install -r tests/e2e/requirements.txt
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/build-push-action@v7
@@ -188,6 +195,9 @@ jobs:
           kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
           kubectl logs deployment/garage-operator \
             --namespace default --all-containers --tail=200 || true
+
+      - name: Run E2E tests
+        run: python -m pytest tests/e2e/e2e.py
 
   # Build and publish the release image only after all checks succeed
   build-publish-image:
