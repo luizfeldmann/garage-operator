@@ -1,3 +1,5 @@
+name: garage-operator-ci
+
 run-name: ${{ github.event_name }} / ${{ github.head_ref || github.ref_name }}
 
 # Trigger conditions
@@ -89,7 +91,7 @@ jobs:
       - test
 
     env:
-      IMAGE_TAG: e2e-${{ github.sha }}
+      IMAGE_TAG: ${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
       IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
 
     steps:
@@ -98,7 +100,6 @@ jobs:
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/build-push-action@v7
-        id: e2e-build
         with:
           load: true
           tags: ${{ env.IMAGE_REPOSITORY }}:${{ env.IMAGE_TAG }}
@@ -124,33 +125,68 @@ jobs:
         run: |
           kind load docker-image "$IMAGE_REPOSITORY:$IMAGE_TAG" --name garage-e2e
 
-      - name: Install External Secrets CRDs
+      - name: Install External Secrets Operator
         run: |
           kustomize build --enable-helm tests/k8s/external-secrets \
             | kubectl apply --server-side -f -
-          kubectl wait --for=condition=Established --timeout=180s \
+          kubectl wait --for=condition=Established --timeout=60s \
             crd/externalsecrets.external-secrets.io \
             crd/passwords.generators.external-secrets.io
+
+      - name: ESO rollout
+        id: eso-rollout
+        run: |
           kubectl rollout status deployment/external-secrets-cert-controller \
-            --namespace default --timeout=180s
+            --namespace default --timeout=60s
           kubectl rollout status deployment/external-secrets \
-            --namespace default --timeout=180s
+            --namespace default --timeout=60s
           kubectl rollout status deployment/external-secrets-webhook \
-            --namespace default --timeout=180s
+            --namespace default --timeout=60s
+
+      - name: ESO Logs
+        if: ${{ failure() && steps.eso-rollout.outcome == 'failure' }}
+        run: |
+          kubectl get pods -n default -o wide || true
+          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
+          kubectl logs deployment/external-secrets-cert-controller \
+            --namespace default --all-containers --tail=200 || true
+          kubectl logs deployment/external-secrets \
+            --namespace default --all-containers --tail=200 || true
+          kubectl logs deployment/external-secrets-webhook \
+            --namespace default --all-containers --tail=200 || true
 
       - name: Apply test kustomization
-        env:
-          IMAGE_DIGEST: ${{ steps.e2e-build.outputs.digest }}
         run: |
           cd tests/k8s
           kustomize edit set image \
-            "garage-operator=${IMAGE_REPOSITORY}:${IMAGE_TAG}@${IMAGE_DIGEST}"
+            "garage-operator=${IMAGE_REPOSITORY}:${IMAGE_TAG}"
           kustomize build --enable-helm . | kubectl apply --server-side -f -
 
-      - name: Wait for rollout
+      - name: Garage rollout
+        id: garage-rollout
         run: |
-          kubectl rollout status statefulset/garage --timeout=300s
-          kubectl rollout status deployment/garage-operator --timeout=300s
+          kubectl rollout status statefulset/garage --timeout=60s
+
+      - name: Garage logs
+        if: ${{ failure() && steps.garage-rollout.outcome == 'failure' }}
+        run: |
+          kubectl get pods -n default -o wide || true
+          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
+          kubectl logs statefulset/garage \
+            --namespace default --all-containers --tail=200 || true
+
+      - name: Operator rollout
+        id: operator-rollout
+        run: |
+          kubectl rollout status deployment/garage-operator --timeout=60s
+
+      - name: Operator logs
+        if: ${{ failure() && steps.operator-rollout.outcome == 'failure' }}
+        run: |
+          kubectl get pods -n default -o wide || true
+          kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
+          kubectl logs deployment/garage-operator \
+            --namespace default --all-containers --tail=200 || true
 
   # Build and publish the release image only after all checks succeed
   build-publish-image:
@@ -176,7 +212,6 @@ jobs:
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/login-action@v4
-        if: ${{ env.IMAGE_PUSH == 'true' }}
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
