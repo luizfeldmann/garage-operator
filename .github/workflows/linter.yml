@@ -1,0 +1,32 @@
+name: linter
+on:
+  workflow_call:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # Install checks depends
+      - name: pip install
+        run: pip install --upgrade pip && pip install "ruff"
+
+      # Ruff checks
+      - name: ruff (check)
+        id: ruff-check
+        run: |
+          ruff check .
+          ruff format --check .
+
+      # Apply fixes for preview
+      - name: ruff (fix)
+        if: failure() && steps.ruff-check.outcome == 'failure'
+        run: |
+          ruff check . --fix
+          ruff format .
+
+      # If linter failed, show the diffs (preview of fixes)
+      - name: Preview fixes
+        if: failure()
+        run: git diff

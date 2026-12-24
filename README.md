@@ -2,6 +2,10 @@
 
 Synchronizes Garage buckets and access tokens with CRDs.
 
+---
+
+[![.github/workflows/ci.yml](https://github.com/luizfeldmann/garage-operator/actions/workflows/ci.yml/badge.svg)](https://github.com/luizfeldmann/garage-operator/actions/workflows/ci.yml)
+
 # Development
 
 Init a virtual environment:
