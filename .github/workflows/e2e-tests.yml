@@ -111,17 +111,18 @@ jobs:
         run: |
           kubectl rollout status deployment/garage-operator --timeout=60s
 
+      # Invoke the tests logic
+      - name: Run E2E tests
+        id: e2e-tests
+        env:
+          GARAGE_S3_ENDPOINT: http://127.0.0.1:3900
+          GARAGE_S3_REGION: garage
+        run: python -m pytest tests/e2e/e2e.py
+
       - name: Operator logs
-        if: ${{ failure() && steps.operator-rollout.outcome == 'failure' }}
+        if: ${{ failure() && (steps.operator-rollout.outcome == 'failure' || steps.e2e-tests.outcome == 'failure') }}
         run: |
           kubectl get pods -n default -o wide || true
           kubectl get events -n default --sort-by=.metadata.creationTimestamp || true
           kubectl logs deployment/garage-operator \
             --namespace default --all-containers --tail=200 || true
-
-      # Invoke the tests logic
-      - name: Run E2E tests
-        env:
-          GARAGE_S3_ENDPOINT: http://127.0.0.1:3900
-          GARAGE_S3_REGION: garage
-        run: python -m pytest tests/e2e/e2e.py

@@ -4,6 +4,7 @@ import base64
 import os
 import socket
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ import boto3
 import pytest
 from botocore.client import BaseClient
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 
@@ -43,6 +45,11 @@ def _wait_for[T](
         time.sleep(interval)
 
     raise TimeoutError(f"Callback did not return a value within {timeout} seconds")
+
+
+def _make_id() -> str:
+    """Return a unique hexadecimal UUID."""
+    return uuid.uuid4().hex
 
 
 def make_s3_client(client_key_id: str, client_key_token: str) -> BaseClient:
@@ -78,6 +85,43 @@ def make_s3_client(client_key_id: str, client_key_token: str) -> BaseClient:
         region_name=region,
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
     )
+
+
+def put_object_wait(
+    s3_client: BaseClient,
+    bucket: str,
+    key: str,
+    body: bytes,
+) -> dict[str, Any]:
+    """Retry an object write while bucket creation or permission reconciliation completes."""
+
+    def put() -> dict[str, Any] | None:
+        try:
+            return s3_client.put_object(Bucket=bucket, Key=key, Body=body)
+        except ClientError as error:
+            if error.response["Error"]["Code"] in {"AccessDenied", "NoSuchBucket"}:
+                return None
+            raise
+
+    return _wait_for(put)
+
+
+def get_object_wait(s3_client: BaseClient, bucket: str, key: str) -> bytes:
+    """Retry an object read while permission reconciliation completes."""
+
+    def get() -> bytes | None:
+        try:
+            response = s3_client.get_object(Bucket=bucket, Key=key)
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "AccessDenied":
+                return None
+            raise
+        try:
+            return response["Body"].read()
+        finally:
+            response["Body"].close()
+
+    return _wait_for(get)
 
 
 @dataclass(frozen=True)
@@ -228,8 +272,8 @@ def using_client_key(
     namespace: str,
     name: str,
     target_secret_name: str,
-    target_access_key_id: str,
-    target_secret_access_key: str,
+    target_access_key_id: str = "accessKeyId",
+    target_secret_access_key: str = "secretAccessKey",
 ) -> Iterator[dict[str, Any]]:
     """Create a Garage client-key resource for the context and delete it on exit."""
     with _using_custom_object(
@@ -257,20 +301,27 @@ def using_client_key_secret(
     core: client.CoreV1Api,
     namespace: str,
     name: str,
-    target_secret_name: str,
-    target_access_key_id: str,
-    target_secret_access_key: str,
+    target_secret_name: str | None = None,
+    target_access_key_id: str = "accessKeyId",
+    target_secret_access_key: str = "secretAccessKey",
 ) -> Iterator[ClientKeySecret]:
     """Create a client key, wait for its Secret, and yield its credentials."""
+    # Derive secret name from object name if not given
+    if target_secret_name is None:
+        target_secret_name = f"{name}-secret"
+
+    # Create client key object in k8s
     with using_client_key(
-        custom,
-        namespace,
-        name,
-        target_secret_name,
-        target_access_key_id,
-        target_secret_access_key,
+        custom=custom,
+        namespace=namespace,
+        name=name,
+        target_secret_name=target_secret_name,
+        target_access_key_id=target_access_key_id,
+        target_secret_access_key=target_secret_access_key,
     ) as client_key_object:
+        # Wait for reconciliation to produce a secret object
         secret_object = _wait_secret(core, namespace, target_secret_name)
+        # Return the resolved key and token
         yield ClientKeySecret(
             client_key_object=client_key_object,
             secret_object=secret_object,
@@ -333,5 +384,78 @@ def using_namespace(core: client.CoreV1Api, namespace_name: str) -> Iterator[Non
                 raise
 
 
-def test_foo():
-    """Test foo."""
+def test_write_key_can_write_for_read_key(kubernetes_apis: KubernetesApis):
+    """Verify one client key can write an object another key can read."""
+    namespace = f"garage-e2e-{_make_id()}"
+    bucket = f"e2e-{_make_id()}"
+    object_key = "shared-object.txt"
+    payload = b"Written by one key and read by another"
+    core = kubernetes_apis.core
+    custom = kubernetes_apis.custom
+
+    # Unique namespace for the test
+    with using_namespace(core=core, namespace_name=namespace):
+        # Create bucket for the test
+        with using_bucket(
+            custom=custom,
+            namespace=namespace,
+            name="test-bucket",
+            bucket=bucket,
+        ):
+            # Create a key with write permission
+            with using_client_key_secret(
+                custom=custom,
+                core=core,
+                namespace=namespace,
+                name="write-key",
+            ) as write_key:
+                with using_permissions(
+                    custom=custom,
+                    namespace=namespace,
+                    name="write-key-permissions",
+                    bucket=bucket,
+                    client_key=write_key.client_key_object["metadata"]["name"],
+                    permissions=["write"],
+                ):
+                    # Use the generated key to create S3 client
+                    write_client = make_s3_client(
+                        write_key.client_key_id,
+                        write_key.client_key_token,
+                    )
+                    # Write an object to S3
+                    put_object_wait(
+                        s3_client=write_client,
+                        bucket=bucket,
+                        key=object_key,
+                        body=payload,
+                    )
+
+            # Create a key with read permission
+            with using_client_key_secret(
+                custom=custom,
+                core=core,
+                namespace=namespace,
+                name="read-key",
+            ) as read_key:
+                with using_permissions(
+                    custom=custom,
+                    namespace=namespace,
+                    name="read-key-permissions",
+                    bucket=bucket,
+                    client_key=read_key.client_key_object["metadata"]["name"],
+                    permissions=["read"],
+                ):
+                    # Use generated key to create S3 client
+                    read_client = make_s3_client(
+                        read_key.client_key_id,
+                        read_key.client_key_token,
+                    )
+
+                    # Use the read key to read the object from S3
+                    response = get_object_wait(
+                        s3_client=read_client,
+                        bucket=bucket,
+                        key=object_key,
+                    )
+                    # Check round-trip contents
+                    assert response == payload
