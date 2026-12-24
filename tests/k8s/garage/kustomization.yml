@@ -5,7 +5,6 @@ resources:
   - headless.yml
   - nodeport.yml
   - secret.admin.yml
-  - secret.operator.yml
   - secret.rpc.yml
   - service.yml
   - statefulset.yml

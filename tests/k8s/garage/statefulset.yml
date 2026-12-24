@@ -39,7 +39,7 @@ spec:
             - secretRef:
                 name: garage-rpc-secret
             - secretRef:
-                name: garage-admin-token
+                name: garage-operator-credentials
 
           volumeMounts:
             - name: garage-config
