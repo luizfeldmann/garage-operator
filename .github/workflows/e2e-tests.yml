@@ -121,4 +121,7 @@ jobs:
 
       # Invoke the tests logic
       - name: Run E2E tests
+        env:
+          GARAGE_S3_ENDPOINT: http://127.0.0.1:3900
+          GARAGE_S3_REGION: garage
         run: python -m pytest tests/e2e/e2e.py
