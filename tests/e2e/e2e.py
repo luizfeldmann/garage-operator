@@ -1,6 +1,7 @@
 """Exercise Garage S3 permissions through the operator in kind."""
 
 import base64
+import logging
 import os
 import socket
 import time
@@ -29,6 +30,8 @@ from .constants import (
     _CRD_KIND_PLURAL_KEY_BINDING,
     _CRD_VERSION,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _wait_for[T](
@@ -94,32 +97,60 @@ def put_object_wait(
     body: bytes,
 ) -> dict[str, Any]:
     """Retry an object write while bucket creation or permission reconciliation completes."""
+    logger.info("Waiting to write s3://%s/%s", bucket, key)
+    pending_logged = False
 
     def put() -> dict[str, Any] | None:
+        nonlocal pending_logged
         try:
-            return s3_client.put_object(Bucket=bucket, Key=key, Body=body)
+            result = s3_client.put_object(Bucket=bucket, Key=key, Body=body)
         except ClientError as error:
-            if error.response["Error"]["Code"] in {"AccessDenied", "NoSuchBucket"}:
+            error_code = error.response["Error"]["Code"]
+            if error_code in {"AccessDenied", "NoSuchBucket"}:
+                if not pending_logged:
+                    logger.info(
+                        "S3 write s3://%s/%s is pending: %s",
+                        bucket,
+                        key,
+                        error_code,
+                    )
+                    pending_logged = True
                 return None
             raise
+        logger.info("Wrote s3://%s/%s", bucket, key)
+        return result
 
     return _wait_for(put)
 
 
 def get_object_wait(s3_client: BaseClient, bucket: str, key: str) -> bytes:
     """Retry an object read while permission reconciliation completes."""
+    logger.info("Waiting to read s3://%s/%s", bucket, key)
+    pending_logged = False
 
     def get() -> bytes | None:
+        nonlocal pending_logged
         try:
             response = s3_client.get_object(Bucket=bucket, Key=key)
         except ClientError as error:
-            if error.response["Error"]["Code"] == "AccessDenied":
+            error_code = error.response["Error"]["Code"]
+            if error_code == "AccessDenied":
+                if not pending_logged:
+                    logger.info(
+                        "S3 read s3://%s/%s is pending: %s",
+                        bucket,
+                        key,
+                        error_code,
+                    )
+                    pending_logged = True
                 return None
             raise
         try:
-            return response["Body"].read()
+            body = response["Body"].read()
         finally:
             response["Body"].close()
+        logger.info("Read s3://%s/%s", bucket, key)
+        return body
 
     return _wait_for(get)
 
@@ -148,6 +179,7 @@ def _wait_secret(
     secret_name: str,
 ) -> client.V1Secret:
     """Wait for a namespaced Secret and return it."""
+    logger.info("Waiting for Secret %s/%s", namespace, secret_name)
 
     def get_secret() -> client.V1Secret | None:
         """Read the requested secret fron k8s."""
@@ -159,7 +191,9 @@ def _wait_secret(
             raise
 
     # Poll until the secret becomes available
-    return _wait_for(get_secret)
+    secret = _wait_for(get_secret)
+    logger.info("Observed Secret %s/%s", namespace, secret_name)
+    return secret
 
 
 def _secret_get_data(secret: client.V1Secret, key_name: str) -> str:
@@ -202,6 +236,12 @@ def _using_custom_object(
 
     try:
         # Create the object in k8s
+        logger.info(
+            "Creating %s/%s in namespace %s",
+            kind,
+            name,
+            namespace,
+        )
         custom.create_namespaced_custom_object(
             group,
             version,
@@ -227,10 +267,23 @@ def _using_custom_object(
                 raise
 
         # Poll until it becomes available
-        yield _wait_for(get_object)
+        resource = _wait_for(get_object)
+        logger.info(
+            "Observed %s/%s in namespace %s",
+            kind,
+            name,
+            namespace,
+        )
+        yield resource
     finally:
         # Cleanup
         if created:
+            logger.info(
+                "Deleting %s/%s in namespace %s",
+                kind,
+                name,
+                namespace,
+            )
             try:
                 custom.delete_namespaced_custom_object(
                     group,

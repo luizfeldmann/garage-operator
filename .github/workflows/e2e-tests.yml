@@ -117,7 +117,7 @@ jobs:
         env:
           GARAGE_S3_ENDPOINT: http://127.0.0.1:3900
           GARAGE_S3_REGION: garage
-        run: python -m pytest tests/e2e/e2e.py
+        run: python -m pytest --log-cli-level=INFO tests/e2e/e2e.py
 
       - name: Operator logs
         if: ${{ failure() && (steps.operator-rollout.outcome == 'failure' || steps.e2e-tests.outcome == 'failure') }}
